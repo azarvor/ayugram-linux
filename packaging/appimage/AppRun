@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="${APPDIR:-$HERE}"
+
+if [ -z "${DESKTOPINTEGRATION:-}" ]; then
+  export DESKTOPINTEGRATION=1
+fi
+
+exec "${HERE}/usr/bin/AyuGram" "$@"

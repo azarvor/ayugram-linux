@@ -1,0 +1,12 @@
+{
+  "name": "AyuGram Desktop Linux",
+  "version": "7.2.9",
+  "upstream_repo": "AyuGram/AyuGramDesktop",
+  "upstream_url": "https://github.com/AyuGram/AyuGramDesktop.git",
+  "upstream_tag": "v7.2.9",
+  "upstream_commit": "d4b7546e77f93ac4c9bb53a3fcf7e9ffbbecf1b5",
+  "submodule_path": "upstream/AyuGramDesktop",
+  "docker_image": "ghcr.io/telegramdesktop/tdesktop/centos_env@sha256:5f43a27ed93f44cab26466645d82e1ffefbea6debf8103199c38e53046b7a79e",
+  "app_id": "com.ayugram.desktop",
+  "binary": "AyuGram"
+}

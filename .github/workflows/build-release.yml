@@ -1,0 +1,281 @@
+name: Build & Release AyuGram Linux
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref or commit SHA to build"
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: "Publish GitHub Release with AppImage and portable tarball"
+        required: false
+        default: true
+        type: boolean
+      build_docker_image:
+        description: "Build centos_env Docker image from submodule instead of pulling ghcr.io"
+        required: false
+        default: false
+        type: boolean
+      docker_image:
+        description: "Docker image override (empty = VERSION.json docker_image)"
+        required: false
+        default: ""
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref or commit SHA to build (empty = current branch)"
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: "Publish GitHub Release with AppImage and portable tarball"
+        required: false
+        default: true
+        type: boolean
+      build_docker_image:
+        description: "Build centos_env Docker image from submodule instead of pulling ghcr.io"
+        required: false
+        default: false
+        type: boolean
+      docker_image:
+        description: "Docker image override (empty = VERSION.json docker_image)"
+        required: false
+        default: ""
+        type: string
+  push:
+    branches:
+      - main
+    paths:
+      - "VERSION.json"
+      - ".gitmodules"
+      - "upstream/AyuGramDesktop"
+      - "scripts/**"
+      - "packaging/**"
+      - "Makefile"
+      - ".github/workflows/build-release.yml"
+      - ".github/workflows/sync-upstream.yml"
+  pull_request:
+    paths:
+      - "VERSION.json"
+      - ".gitmodules"
+      - "upstream/AyuGramDesktop"
+      - "scripts/**"
+      - "packaging/**"
+      - "Makefile"
+      - "tests/**"
+      - ".github/workflows/build-release.yml"
+      - ".github/workflows/sync-upstream.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      ref: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Checkout repository
+        id: source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Check workflows, metadata, scripts and desktop entry
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils desktop-file-utils shellcheck
+          curl -fsSL --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          make check ACTIONLINT="$RUNNER_TEMP/actionlint"
+
+  build:
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      commit: ${{ steps.meta.outputs.commit }}
+      builder_sha: ${{ steps.meta.outputs.builder_sha }}
+      build_key: ${{ steps.meta.outputs.build_key }}
+    steps:
+      - name: Checkout repository (without submodules yet)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.lint.outputs.ref }}
+          submodules: false
+          persist-credentials: false
+
+      - name: Read tracked version metadata
+        id: meta
+        run: python3 scripts/upstream.py metadata --github-output "$GITHUB_OUTPUT"
+
+      - name: Free disk space on runner
+        uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          preinstalled-runtimes: true
+          swap-storage: false
+
+      - name: Install build & packaging prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils curl ca-certificates file xz-utils python3 python3-jinja2 desktop-file-utils appstream \
+            libpangocairo-1.0-0 libpangoft2-1.0-0
+
+      - name: Restore ccache
+        id: ccache-restore
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: linux-ccache-${{ steps.meta.outputs.tag }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            linux-ccache-${{ steps.meta.outputs.tag }}-
+            linux-ccache-
+
+      - name: Compile AyuGram Desktop from submodule sources
+        id: compile
+        # Reserve time for the cache upload even after a slow cold build.
+        timeout-minutes: 330
+        env:
+          TDESKTOP_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          TDESKTOP_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+          TDESKTOP_IMAGE: ${{ inputs.docker_image }}
+          BUILD_DOCKER_IMAGE: ${{ inputs.build_docker_image && '1' || '0' }}
+          AUTO_BUILD_DOCKER_IMAGE: "1"
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 4G
+        run: |
+          # Standard Linux runners offer 2 or 4 vCPUs depending on the repository.
+          jobs="$(nproc)"
+          if (( jobs > 4 )); then jobs=4; fi
+          JOBS="$jobs" bash ./scripts/build-source.sh
+
+      - name: Free intermediate build objects before saving ccache
+        if: ${{ !cancelled() && steps.compile.outcome != 'skipped' }}
+        run: rm -rf upstream/AyuGramDesktop/out
+
+      - name: Save ccache for the next build or retry
+        if: >-
+          github.event_name != 'pull_request' && !cancelled()
+          && steps.ccache-restore.outputs.cache-primary-key != ''
+          && steps.compile.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+      - name: Package portable tarball and AppImage into ./output
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          UPSTREAM_TAG: ${{ steps.meta.outputs.tag }}
+          OUTPUT_DIR: ${{ github.workspace }}/output
+        run: bash ./scripts/package-all.sh
+
+      - name: Verify packaged artifacts
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd output && sha256sum -c SHA256SUMS)
+
+          verify_dir="$(mktemp -d)"
+          bundle="$verify_dir/AyuGram-${VERSION}-linux-x86_64"
+          tar -xJf "output/AyuGram-${VERSION}-linux-x86_64.tar.xz" -C "$verify_dir"
+          test -x "$bundle/AyuGram"
+          test -x "$bundle/install-desktop.sh"
+          cmp build/staging/AyuGram "$bundle/AyuGram"
+          appstreamcli validate --no-net "$bundle/share/metainfo/com.ayugram.desktop.metainfo.xml"
+          XDG_DATA_HOME="$verify_dir/desktop" "$bundle/install-desktop.sh"
+          desktop-file-validate "$verify_dir/desktop/applications/com.ayugram.desktop.desktop"
+
+          (
+            cd "$verify_dir"
+            APPIMAGE_EXTRACT_AND_RUN=1 "${GITHUB_WORKSPACE}/output/AyuGram-${VERSION}-x86_64.AppImage" --appimage-extract >/dev/null
+            test -x squashfs-root/AppRun
+            test -x squashfs-root/usr/bin/AyuGram
+            cmp "$bundle/AyuGram" squashfs-root/usr/bin/AyuGram
+            test -f squashfs-root/com.ayugram.desktop.desktop
+            test -f squashfs-root/com.ayugram.desktop.png
+            test -f squashfs-root/usr/share/metainfo/com.ayugram.desktop.metainfo.xml
+            desktop-file-validate squashfs-root/com.ayugram.desktop.desktop
+            appstreamcli validate-tree --no-net squashfs-root
+          )
+
+      - name: Upload ./output artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ayugram-linux-${{ steps.meta.outputs.version }}
+          path: output/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    # Reusable workflows see the original event, including the upstream cron.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.publish == true)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: ayugram-linux-${{ needs.build.outputs.version }}
+          path: output
+
+      - name: Check the release download
+        working-directory: output
+        run: sha256sum --strict -c SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3.1.0
+        with:
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ needs.build.outputs.builder_sha }}
+          name: "AyuGram Desktop Linux ${{ needs.build.outputs.version }}"
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            output/AyuGram-${{ needs.build.outputs.version }}-x86_64.AppImage
+            output/AyuGram-${{ needs.build.outputs.version }}-linux-x86_64.tar.xz
+            output/SHA256SUMS
+          body: |
+            Automated Linux x86_64 source build of **AyuGram Desktop ${{ needs.build.outputs.version }}** (`${{ needs.build.outputs.tag }}`, commit `${{ needs.build.outputs.commit }}`).
+
+            ### Artifacts
+            | File | Description |
+            | --- | --- |
+            | `AyuGram-${{ needs.build.outputs.version }}-x86_64.AppImage` | Single-file portable AppImage (`chmod +x` and run) |
+            | `AyuGram-${{ needs.build.outputs.version }}-linux-x86_64.tar.xz` | Portable tarball (`./AyuGram` + optional `./install-desktop.sh`) |
+            | `SHA256SUMS` | SHA-256 checksums |
+
+            Built from upstream sources: https://github.com/AyuGram/AyuGramDesktop/releases/tag/${{ needs.build.outputs.tag }}
+            Build scripts: ${{ github.server_url }}/${{ github.repository }}/commit/${{ needs.build.outputs.builder_sha }}
+            <!-- build-inputs: ${{ needs.build.outputs.build_key }} -->

@@ -1,0 +1,95 @@
+name: Sync AyuGram upstream
+
+on:
+  schedule:
+    # Check twice a day, away from the busiest minute of the hour.
+    - cron: "37 */12 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Specific upstream tag to sync (empty = latest release)"
+        required: false
+        default: ""
+        type: string
+      force_build:
+        description: "Run build & release even if submodule is already up to date"
+        required: false
+        default: false
+        type: boolean
+      build_docker_image:
+        description: "Rebuild centos_env Docker image from submodule instead of pulling ghcr.io"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    # Wait for an in-flight main build to publish before checking its release.
+    # Only this job takes the lock. The reusable workflow acquires it afterwards.
+    concurrency:
+      group: build-release-${{ github.ref }}
+      cancel-in-progress: false
+    outputs:
+      should_build: ${{ steps.sync.outputs.should_build }}
+      version: ${{ steps.sync.outputs.version }}
+      tag: ${{ steps.sync.outputs.tag }}
+      ref: ${{ steps.commit.outputs.ref }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+          fetch-depth: 1
+
+      - name: Sync submodule pointer and VERSION.json
+        id: sync
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: |
+          set -euo pipefail
+          args=(--github-output "$GITHUB_OUTPUT" --release-repo "$GITHUB_REPOSITORY")
+          if [[ -n "$INPUT_TAG" ]]; then
+            args+=(--tag "$INPUT_TAG")
+          fi
+          if [[ "$FORCE_BUILD" == "true" ]]; then
+            args+=(--force-build)
+          fi
+          bash ./scripts/sync-submodule.sh "${args[@]}"
+
+      - name: Commit and push updated submodule pointer
+        id: commit
+        env:
+          CHANGED: ${{ steps.sync.outputs.changed }}
+          NEW_TAG: ${{ steps.sync.outputs.tag }}
+          NEW_COMMIT: ${{ steps.sync.outputs.commit }}
+        run: |
+          if [[ "$CHANGED" == "true" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            # The sync script has already staged the gitlink with update-index.
+            git add VERSION.json
+            python3 scripts/upstream.py metadata
+            git commit -m "chore(upstream): bump AyuGramDesktop to ${NEW_TAG} (${NEW_COMMIT:0:10})"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build-and-release:
+    needs: sync
+    if: needs.sync.outputs.should_build == 'true'
+    uses: ./.github/workflows/build-release.yml
+    with:
+      ref: ${{ needs.sync.outputs.ref }}
+      publish: true
+      build_docker_image: ${{ inputs.build_docker_image == true }}
+    secrets: inherit

@@ -1,0 +1,4 @@
+[submodule "upstream/AyuGramDesktop"]
+	path = upstream/AyuGramDesktop
+	url = https://github.com/AyuGram/AyuGramDesktop.git
+	shallow = true

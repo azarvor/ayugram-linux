@@ -1,0 +1,9 @@
+/output/
+/build/
+/.ccache/
+__pycache__/
+
+*.AppImage
+*.tar.xz
+*.tar.gz
+SHA256SUMS

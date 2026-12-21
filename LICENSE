@@ -1,0 +1,6 @@
+The build scripts, packaging files, workflows and documentation in this
+repository are licensed under the GNU General Public License, version 3.
+See COPYING for the full text.
+
+AyuGram Desktop is a fork of Telegram Desktop. Its license, including
+the exception for linking with OpenSSL, is in upstream/AyuGramDesktop/LICENSE.

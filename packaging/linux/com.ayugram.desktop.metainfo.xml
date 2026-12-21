@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component type="desktop-application">
+  <id>com.ayugram.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>AyuGram Desktop</name>
+  <summary>Telegram Desktop fork with Ghost Mode and Anti-Recall</summary>
+  <description>
+    <p>AyuGram Desktop built from upstream sources for Linux x86_64 (AppImage and portable tarball).</p>
+  </description>
+  <launchable type="desktop-id">com.ayugram.desktop.desktop</launchable>
+  <url type="homepage">https://ayugram.one/</url>
+  <url type="vcs-browser">https://github.com/AyuGram/AyuGramDesktop</url>
+  <categories>
+    <category>Network</category>
+    <category>InstantMessaging</category>
+    <category>Chat</category>
+  </categories>
+  <provides>
+    <binary>AyuGram</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
